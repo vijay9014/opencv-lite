@@ -15,6 +15,7 @@ jobs:
       NDK_VERSION: 28.2.13676358
       OPENCV_VERSION: 4.12.0
       CMAKE_VERSION: 3.22.1
+      GRADLE_USER_HOME: ${{ github.workspace }}/.gradle
 
     steps:
       - name: Setup Java
@@ -37,12 +38,74 @@ jobs:
       - name: Install Dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y ninja-build cmake ant python3-numpy unzip
-          sdkmanager "platforms;android-34" "build-tools;34.0.0" "ndk;$NDK_VERSION" "cmake;$CMAKE_VERSION"
+          sudo apt-get install -y ninja-build ant python3-numpy unzip zip
+          sdkmanager "platforms;android-34" "platforms;android-35" "build-tools;34.0.0" "build-tools;35.0.0" "ndk;$NDK_VERSION" "cmake;$CMAKE_VERSION"
+
+      - name: Cache Gradle Dependencies
+        uses: actions/cache@v4
+        with:
+          path: |
+            .gradle/caches
+            .gradle/wrapper
+          key: opencv-lite-gradle-${{ runner.os }}-4.12.0-v2
+          restore-keys: |
+            opencv-lite-gradle-${{ runner.os }}-
 
       - name: Download OpenCV
         run: |
           git clone --depth 1 --branch "$OPENCV_VERSION" https://github.com/opencv/opencv.git
+
+      - name: Fix Maven Repositories
+        run: |
+          python3 <<'PY'
+          from pathlib import Path
+          import re
+
+          mirror = 'https://maven-central.storage-download.googleapis.com/maven2'
+
+          for file in Path("opencv").rglob("*"):
+              if not file.is_file():
+                  continue
+              if ".gradle" not in file.name:
+                  continue
+
+              try:
+                  original = file.read_text()
+              except UnicodeDecodeError:
+                  continue
+
+              content = original
+              content = re.sub(r'\bjcenter\s*\(\s*\)', f'maven {{ url "{mirror}" }}', content)
+              content = re.sub(r'\bmavenCentral\s*\(\s*\)', f'maven {{ url "{mirror}" }}', content)
+              content = content.replace("https://jcenter.bintray.com", mirror)
+              content = content.replace("https://repo1.maven.org/maven2", mirror)
+              content = content.replace("https://repo.maven.apache.org/maven2", mirror)
+
+              if content != original:
+                  file.write_text(content)
+                  print(f"Updated: {file}")
+          PY
+
+      - name: Configure Gradle
+        run: |
+          mkdir -p "$GRADLE_USER_HOME"
+
+          cat > "$GRADLE_USER_HOME/gradle.properties" <<'EOF'
+          org.gradle.jvmargs=-Xmx3072m -Dfile.encoding=UTF-8
+          org.gradle.daemon=false
+          org.gradle.parallel=false
+          org.gradle.caching=true
+          org.gradle.workers.max=4
+          org.gradle.internal.http.connectionTimeout=120000
+          org.gradle.internal.http.socketTimeout=120000
+          android.useAndroidX=true
+          EOF
+
+      - name: Check Maven Connectivity
+        run: |
+          curl --fail --location --retry 5 --retry-delay 10 \
+            "https://maven-central.storage-download.googleapis.com/maven2/org/jetbrains/kotlin/kotlin-gradle-plugin/1.8.20/kotlin-gradle-plugin-1.8.20.pom" \
+            -o /tmp/kotlin-plugin.pom
 
       - name: Configure ABIs
         run: |
@@ -62,12 +125,26 @@ jobs:
             --sdk_path "$ANDROID_HOME" \
             --config "$PWD/lite.config.py" \
             --modules_list=core,imgproc,imgcodecs,videoio,java,java_bindings_generator \
+            --use_android_buildtools \
             --no_samples_build \
             --no_ccache \
             --no-strict-dependencies \
             --disable IPP \
             --disable TBB \
             --disable KLEIDICV
+
+      - name: Verify OpenCV SDK
+        run: |
+          SDK="$PWD/build/OpenCV-android-sdk"
+
+          for abi in armeabi-v7a arm64-v8a x86 x86_64; do
+            test -f "$SDK/sdk/native/libs/$abi/libopencv_java4.so"
+            ls -lh "$SDK/sdk/native/libs/$abi/libopencv_java4.so"
+          done
+
+          test -d "$SDK/sdk/java/src/org/opencv/core"
+          test -d "$SDK/sdk/java/src/org/opencv/imgproc"
+          test -d "$SDK/sdk/java/src/org/opencv/android"
 
       - name: Generate AAR
         run: |
@@ -79,21 +156,38 @@ jobs:
             --java_version 17 \
             --ndk_location "$ANDROID_HOME/ndk/$NDK_VERSION" \
             --cmake_location "$ANDROID_HOME/cmake/$CMAKE_VERSION"
+
           cp "outputs/opencv_java_shared_$OPENCV_VERSION.aar" opencv-lite.aar
 
       - name: Verify AAR
         run: |
           unzip -t opencv-lite.aar
+
           for abi in armeabi-v7a arm64-v8a x86 x86_64; do
             unzip -Z1 opencv-lite.aar | grep -Fx "jni/$abi/libopencv_java4.so"
           done
+
           unzip -Z1 opencv-lite.aar | grep -Fx "classes.jar"
+
+          mkdir -p verify-aar
+          unzip -q opencv-lite.aar -d verify-aar
+
+          jar tf verify-aar/classes.jar > verify-aar/classes.txt
+
+          for class in \
+            org/opencv/core/Mat.class \
+            org/opencv/core/Core.class \
+            org/opencv/core/Point.class \
+            org/opencv/imgproc/Imgproc.class \
+            org/opencv/android/Utils.class \
+            org/opencv/android/OpenCVLoader.class; do
+            grep -Fx "$class" verify-aar/classes.txt
+          done
+
           ls -lh opencv-lite.aar
 
       - name: Verify 16 KB Alignment
         run: |
-          mkdir -p verify-aar
-          unzip -q opencv-lite.aar 'jni/*' -d verify-aar
           READELF="$ANDROID_HOME/ndk/$NDK_VERSION/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
 
           python3 - "$READELF" <<'PY'
@@ -102,13 +196,41 @@ jobs:
           from pathlib import Path
 
           for abi in ("arm64-v8a", "x86_64"):
-              for lib in Path(f"verify-aar/jni/{abi}").glob("*.so"):
-                  output = subprocess.check_output([sys.argv[1], "-lW", str(lib)], text=True)
-                  segments = [line.split() for line in output.splitlines() if line.strip().startswith("LOAD")]
-                  if not segments or any(int(s[-1], 16) < 16384 for s in segments):
+              libraries = list(Path(f"verify-aar/jni/{abi}").glob("*.so"))
+
+              if not libraries:
+                  raise SystemExit(f"Missing native libraries: {abi}")
+
+              for lib in libraries:
+                  output = subprocess.check_output(
+                      [sys.argv[1], "-lW", str(lib)],
+                      text=True
+                  )
+
+                  segments = [
+                      line.split()
+                      for line in output.splitlines()
+                      if line.strip().startswith("LOAD")
+                  ]
+
+                  if not segments:
+                      raise SystemExit(f"No LOAD segments: {lib}")
+
+                  if any(int(segment[-1], 16) < 16384 for segment in segments):
                       raise SystemExit(f"16 KB alignment failed: {lib}")
+
                   print(f"16 KB alignment OK: {lib}")
           PY
+
+      - name: Build Summary
+        run: |
+          echo "## OpenCV Lite Build Successful" >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          echo "OpenCV Version: $OPENCV_VERSION" >> "$GITHUB_STEP_SUMMARY"
+          echo "NDK Version: $NDK_VERSION" >> "$GITHUB_STEP_SUMMARY"
+          echo "AAR Size: $(du -h opencv-lite.aar | cut -f1)" >> "$GITHUB_STEP_SUMMARY"
+          echo "ABIs: armeabi-v7a, arm64-v8a, x86, x86_64" >> "$GITHUB_STEP_SUMMARY"
+          echo "16 KB ELF Alignment: Passed" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload AAR
         uses: actions/upload-artifact@v4
