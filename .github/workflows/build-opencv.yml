@@ -58,9 +58,11 @@ jobs:
             --modules_list=core,imgproc,imgcodecs,videoio,java,java_bindings_generator \
             --no_samples_build \
             --no_ccache \
+            --no-strict-dependencies \
             --disable IPP \
             --disable TBB \
             --disable KLEIDICV
+          
 
       - name: Generate AAR
         run: |
