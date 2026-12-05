@@ -55,7 +55,7 @@ jobs:
             --ndk_path "$ANDROID_HOME/ndk/$NDK_VERSION" \
             --sdk_path "$ANDROID_HOME" \
             --config "$PWD/lite.config.py" \
-            --modules_list=core,imgproc,java,java_bindings_generator \
+            --modules_list=core,imgproc,imgcodecs,videoio,java,java_bindings_generator \
             --no_samples_build \
             --no_ccache \
             --disable IPP \
