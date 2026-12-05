@@ -3,13 +3,18 @@ name: Build OpenCV Lite
 on:
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   build:
     runs-on: ubuntu-24.04
+    timeout-minutes: 180
 
     env:
       NDK_VERSION: 28.2.13676358
       OPENCV_VERSION: 4.12.0
+      CMAKE_VERSION: 3.22.1
 
     steps:
       - name: Setup Java
@@ -29,14 +34,15 @@ jobs:
           set +o pipefail
           yes | sdkmanager --licenses
 
-      - name: Install dependencies
+      - name: Install Dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y ninja-build cmake ant python3-numpy
-          sdkmanager "platforms;android-34" "build-tools;34.0.0" "ndk;$NDK_VERSION" "cmake;3.22.1"
+          sudo apt-get install -y ninja-build cmake ant python3-numpy unzip
+          sdkmanager "platforms;android-34" "build-tools;34.0.0" "ndk;$NDK_VERSION" "cmake;$CMAKE_VERSION"
 
       - name: Download OpenCV
-        run: git clone --depth 1 --branch "$OPENCV_VERSION" https://github.com/opencv/opencv.git
+        run: |
+          git clone --depth 1 --branch "$OPENCV_VERSION" https://github.com/opencv/opencv.git
 
       - name: Configure ABIs
         run: |
@@ -62,15 +68,47 @@ jobs:
             --disable IPP \
             --disable TBB \
             --disable KLEIDICV
-          
 
       - name: Generate AAR
         run: |
           python3 opencv/platforms/android/build_java_shared_aar.py \
             "$PWD/build/OpenCV-android-sdk" \
+            --android_compile_sdk 34 \
+            --android_min_sdk 21 \
+            --android_target_sdk 34 \
+            --java_version 17 \
             --ndk_location "$ANDROID_HOME/ndk/$NDK_VERSION" \
-            --cmake_location "$ANDROID_HOME/cmake/3.22.1"
+            --cmake_location "$ANDROID_HOME/cmake/$CMAKE_VERSION"
           cp "outputs/opencv_java_shared_$OPENCV_VERSION.aar" opencv-lite.aar
+
+      - name: Verify AAR
+        run: |
+          unzip -t opencv-lite.aar
+          for abi in armeabi-v7a arm64-v8a x86 x86_64; do
+            unzip -Z1 opencv-lite.aar | grep -Fx "jni/$abi/libopencv_java4.so"
+          done
+          unzip -Z1 opencv-lite.aar | grep -Fx "classes.jar"
+          ls -lh opencv-lite.aar
+
+      - name: Verify 16 KB Alignment
+        run: |
+          mkdir -p verify-aar
+          unzip -q opencv-lite.aar 'jni/*' -d verify-aar
+          READELF="$ANDROID_HOME/ndk/$NDK_VERSION/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
+
+          python3 - "$READELF" <<'PY'
+          import sys
+          import subprocess
+          from pathlib import Path
+
+          for abi in ("arm64-v8a", "x86_64"):
+              for lib in Path(f"verify-aar/jni/{abi}").glob("*.so"):
+                  output = subprocess.check_output([sys.argv[1], "-lW", str(lib)], text=True)
+                  segments = [line.split() for line in output.splitlines() if line.strip().startswith("LOAD")]
+                  if not segments or any(int(s[-1], 16) < 16384 for s in segments):
+                      raise SystemExit(f"16 KB alignment failed: {lib}")
+                  print(f"16 KB alignment OK: {lib}")
+          PY
 
       - name: Upload AAR
         uses: actions/upload-artifact@v4
@@ -78,3 +116,5 @@ jobs:
           name: opencv-lite
           path: opencv-lite.aar
           if-no-files-found: error
+          retention-days: 30
+          compression-level: 0
