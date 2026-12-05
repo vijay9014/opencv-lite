@@ -20,6 +20,14 @@ jobs:
 
       - name: Setup Android SDK
         uses: android-actions/setup-android@v3
+        with:
+          accept-android-sdk-licenses: false
+          packages: ''
+
+      - name: Accept Android SDK Licenses
+        run: |
+          set +o pipefail
+          yes | sdkmanager --licenses
 
       - name: Install dependencies
         run: |
