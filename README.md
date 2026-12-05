@@ -113,24 +113,17 @@ All four architectures are included in a single AAR package.
 
 ---
 
-## Download
+## 📥 Download
 
-Download the generated `opencv-lite.aar` file from:
+Download the latest OpenCV Lite AAR directly from GitHub Releases.
 
-[GitHub Actions](https://github.com/vijay9014/opencv-lite/actions)
+[![Download AAR](https://img.shields.io/badge/Download-OpenCV%20Lite%20AAR-brightgreen?style=for-the-badge&logo=github)](https://github.com/vijay9014/opencv-lite/releases/latest/download/opencv-lite.aar)
 
-### Download Instructions
+- [Latest Release](https://github.com/vijay9014/opencv-lite/releases/latest)
+- [All Releases](https://github.com/vijay9014/opencv-lite/releases)
 
-1. Open the Actions tab.
-2. Select the **Build OpenCV Lite** workflow.
-3. Open a successful workflow run.
-4. Navigate to the Artifacts section.
-5. Download the `opencv-lite` artifact.
-6. Extract the ZIP file to obtain `opencv-lite.aar`.
-
-GitHub sign-in may be required to download workflow artifacts.
-
-Artifacts may expire according to the configured retention period.
+No manual compilation or GitHub Actions build is required.
+Simply download the AAR and follow the installation instructions.
 
 ---
 
